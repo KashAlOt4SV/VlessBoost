@@ -13,6 +13,7 @@ import ipaddress
 import logging
 import os
 import socket
+import ssl
 from pathlib import Path
 import subprocess
 import threading
@@ -52,14 +53,19 @@ DIRECT_HOSTS = ("www.microsoft.com", "www.mozilla.org")
 TUNNEL_HOSTS = ("one.one.one.one", "www.wikipedia.org")
 
 
-def probe_path(port, hosts, timeout=4):
+def probe_path(port, hosts, timeout=4, *, raise_failure=False):
+    failure = None
     for host in hosts:
         started = time.monotonic()
         try:
             check_https_proxy(port, host, timeout=timeout)
             return round((time.monotonic() - started) * 1000)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            if not isinstance(failure, ssl.SSLCertVerificationError):
+                failure = exc
             log.warning("HTTPS probe failed for %s", host)
+    if raise_failure and failure:
+        raise failure
     return None
 
 
@@ -201,6 +207,40 @@ class AmneziaWGManager:
         self._lock = threading.RLock()
         self._endpoint_routes = []
         self.cancel_event = threading.Event()
+        self._transport_started_at = None
+        self.health_warning = None
+
+    def has_fresh_handshake(self, stats):
+        timestamp = stats.get("handshake") or 0
+        return bool(stats.get("alive") and (stats.get("rx") or 0) > 0
+                    and self._transport_started_at is not None
+                    and timestamp >= self._transport_started_at - 2
+                    and 0 <= time.time() - timestamp <= 180)
+
+    def check_health(self, port, *, timeout=6, stats=None):
+        try:
+            latency = probe_path(port, TUNNEL_HOSTS, timeout, raise_failure=True)
+        except ssl.SSLCertVerificationError as exc:
+            # TLS remains rejected. A separate authenticated AWG handshake can
+            # establish VPN readiness; it does not validate the HTTPS endpoint.
+            if not self.has_fresh_handshake(stats if stats is not None else self.telemetry()):
+                raise RuntimeError(
+                    "HTTPS-проверка: не удалось проверить сертификат. "
+                    "Свежий handshake AWG также не подтверждён. "
+                    "Проверьте дату Windows и журнал событий."
+                ) from exc
+            warning = ("Туннель AWG подтверждён, но сертификат HTTPS-проверки не прошёл проверку. "
+                       "Отклик HTTPS недоступен. Проверьте дату Windows, обновления сертификатов "
+                       "и HTTPS-фильтрацию антивируса.")
+            if not self.health_warning:
+                log.warning("HTTPS certificate rejected (code=%s, reason=%s); fresh AWG handshake and RX verified; tunnel retained",
+                            getattr(exc, "verify_code", None), getattr(exc, "verify_message", str(exc)))
+            self.health_warning = warning
+            return None
+        if self.health_warning:
+            log.info("HTTPS certificate verification recovered")
+        self.health_warning = None
+        return latency
 
     def _check_cancelled(self):
         if self.cancel_event.is_set():
@@ -315,6 +355,7 @@ class AmneziaWGManager:
                          "*S-1-5-18:F", "*S-1-5-32-544:F"])
                 log.info("Starting official AmneziaWG 3.1 transport")
                 self._owned = True  # Roll back even if installation partially succeeds.
+                self._transport_started_at = time.time()
                 command([str(executable), "/installtunnelservice", str(PROFILE_PATH)])
                 self._check_cancelled()
                 powershell(
@@ -371,9 +412,7 @@ class AmneziaWGManager:
         if probe_path(port, DIRECT_HOSTS) is None:
             raise RuntimeError("Не удалось проверить прямой доступ. Маршрутизация отменена.")
         self._check_cancelled()
-        latency = probe_path(port, TUNNEL_HOSTS, timeout=6)
-        if latency is None:
-            raise RuntimeError("Нет ответа через AWG. Проверьте профиль и сервер.")
+        latency = self.check_health(port, timeout=6)
         self._check_cancelled()
         return latency
 
@@ -399,6 +438,8 @@ class AmneziaWGManager:
                 except Exception as exc:
                     errors.append(exc)
             self.active_settings = None
+            self._transport_started_at = None
+            self.health_warning = None
             if errors:
                 raise RuntimeError("Не удалось завершить очистку VEIL: " + " / ".join(map(str, errors)))
             log.info("VEIL tunnel disconnected")
@@ -411,8 +452,13 @@ class AmneziaWGManager:
         if service_state() != 4:
             return False, None, None
         direct = probe_path(port, DIRECT_HOSTS)
-        latency = probe_path(port, TUNNEL_HOSTS) if direct is not None else None
-        return True, direct, latency
+        if direct is None:
+            return True, None, None
+        try:
+            latency = self.check_health(port, timeout=4)
+        except (OSError, ValueError, RuntimeError):
+            return True, direct, None
+        return True, direct, latency, self.health_warning
 
     def telemetry(self):
         """No private keys: query only transfer and handshake via official awg CLI."""

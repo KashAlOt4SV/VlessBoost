@@ -911,7 +911,12 @@ class VeilWindow(QMainWindow):
         self.connect_button.setText("Отключить")
         self.top_status.setText("●  Туннель активен")
         self.top_status.setStyleSheet("color: #6ee7bd")
-        self.notice.hide()
+        self._health_notice = self.manager.health_warning
+        if isinstance(self._health_notice, str) and self._health_notice:
+            self.metric_notes[0].setText("Handshake AWG подтверждён")
+            self._notify(self._health_notice)
+        else:
+            self.notice.hide()
         self.chart.reset()
         if result is not None:
             self.chart.add_sample(result)
@@ -1012,12 +1017,20 @@ class VeilWindow(QMainWindow):
                 self.metric_notes[1].setText("Нет данных от ядра")
         self._work(self.manager.telemetry, done, failed)
 
-    def _health_result(self, alive, direct, latency):
+    def _health_result(self, alive, direct, latency, warning=None):
         self._direct_errors = self._direct_errors + 1 if direct is None else 0
-        self._tunnel_errors = self._tunnel_errors + 1 if latency is None else 0
+        self._tunnel_errors = self._tunnel_errors + 1 if latency is None and not warning else 0
         self.chart.add_sample(latency)
         self.metric_values[0].setText(f"{latency} мс" if latency is not None else "—")
         self.metric_notes[0].setText("HTTPS через AWG" if latency is not None else "Проверка не прошла")
+        if warning:
+            self.metric_notes[0].setText("Handshake AWG подтверждён")
+            self._health_notice = warning
+            self._notify(warning)
+        elif latency is not None and getattr(self, "_health_notice", None):
+            if self.notice.text() == self._health_notice:
+                self.notice.hide()
+            self._health_notice = None
         if not alive or self._direct_errors >= 2 or self._tunnel_errors >= 3:
             reason = ("Служба AWG остановлена" if not alive else
                       "Нет прямого доступа" if self._direct_errors >= 2 else "Туннель не отвечает")
