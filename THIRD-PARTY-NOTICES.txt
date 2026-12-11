@@ -16,7 +16,14 @@ https://www.qt.io/licensing/open-source-lgpl-obligations
 Qt and PySide6 DLLs are distributed dynamically in _internal and may be replaced
 with compatible builds. This package does not statically link Qt.
 
-Python 3.11, Python Software Foundation: https://docs.python.org/3/license.html
+Python 3.12, Python Software Foundation: https://docs.python.org/3/license.html
 PyInstaller: https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt
 
 This notices file does not replace the upstream license texts.
+
+Qt Charts 6.12.0 (Qt Addons), GPL-3.0, https://code.qt.io/cgit/qt/qtcharts.git/
+QtAwesome 1.4.2 (MIT) https://github.com/spyder-ide/qtawesome
+QtPy 2.4.3 https://github.com/spyder-ide/qtpy
+Phosphor Icons https://github.com/phosphor-icons
+Font Awesome 6 Brands https://fontawesome.com/license/free
+Domain data from https://github.com/v2fly/domain-list-community

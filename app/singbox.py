@@ -291,21 +291,23 @@ class SingBoxManager:
     def stop(self) -> None:
         if self._proc:
             proc = self._proc
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=3)
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=3)
+            finally:
+                job = getattr(self, "_job", None)
+                if job:
+                    job.close()
+                    self._job = None
             if self._output is not None:
                 self._output.finish()
                 self._output = None
             self._proc = None
-            job = getattr(self, "_job", None)
-            if job:
-                job.close()
-                self._job = None
             self.active_settings = None
             logger.info("sing-box остановлен")
 

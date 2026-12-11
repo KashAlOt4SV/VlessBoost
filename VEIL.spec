@@ -1,11 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
 import os
+from PyInstaller.utils.hooks import collect_data_files
 
 ROOT = Path(SPECPATH)
 a = Analysis(
     [str(ROOT / "main.py")], pathex=[str(ROOT)],
-    binaries=[], datas=[], hiddenimports=[],
+    binaries=[], datas=collect_data_files("qtawesome") + [
+        (str(ROOT / "app/image/veil-wave.png"), "app/image"),
+    ], hiddenimports=[],
     excludes=["tkinter", "customtkinter", "pystray", "PySide6.QtWebEngineCore",
               "PySide6.QtWebEngineWidgets", "PySide6.QtQml", "PySide6.QtQuick",
               "PySide6.QtPdf", "PySide6.QtMultimedia", "PIL", "numpy"],

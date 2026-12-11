@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 from dataclasses import dataclass, field
@@ -31,7 +32,7 @@ class Preset:
         domains = list(self.domains)
         cache = CACHE_DIR / f"{self.id}.domains.txt"
         if cache.exists():
-            for line in cache.read_text(encoding="utf-8").splitlines():
+            for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
                 d = _clean_domain(line)
                 if d:
                     domains.append(d)
@@ -49,28 +50,35 @@ class Preset:
         if not cache.exists():
             return []
         out: list[str] = []
-        for line in cache.read_text(encoding="utf-8").splitlines():
-            cidr = line.strip()
-            if cidr and not cidr.startswith("#") and "/" in cidr:
+        for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+            cidr = clean_network(line)
+            if cidr:
                 out.append(cidr)
         return out
 
 
+def clean_network(raw: str) -> str:
+    value = raw.split("#", 1)[0].strip()
+    if "/" not in value:
+        return ""
+    try:
+        network = ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return ""
+    return str(network) if network.prefixlen >= 8 else ""
+
+
 def _clean_domain(raw: str) -> str:
-    line = raw.strip()
-    if not line or line.startswith("#"):
+    line = raw.split("#", 1)[0].strip().lower()
+    if not line:
         return ""
-    # v2fly: "full:example.com" / "domain @attr" / "include:xxx"
-    if line.startswith("include:"):
+    domain = line.split()[0].removeprefix("full:").removeprefix("domain:")
+    domain = domain.removeprefix("*.").strip(".")
+    if len(domain) > 253 or "." not in domain or domain.rsplit(".", 1)[1].isdigit():
         return ""
-    if line.startswith("full:"):
-        line = line[5:].split()[0]
-    else:
-        line = line.split()[0]
-    line = line.lstrip(".").lower()
-    if not re.match(r"^[a-z0-9._*-]+$", line):
+    if not all(re.fullmatch(r"[a-z0-9_][a-z0-9_-]{0,62}", part) for part in domain.split(".")):
         return ""
-    return line
+    return domain
 
 
 # --- Встроенный каталог популярных сервисов ---
@@ -89,6 +97,8 @@ CATALOG: list[Preset] = [
             "DiscordPTB.exe",
             "DiscordCanary.exe",
             "DiscordDevelopment.exe",
+            "Vesktop.exe",
+            "DiscordHelper.exe",
         ],
         domains=[
             "discord.com",
@@ -117,6 +127,11 @@ CATALOG: list[Preset] = [
             "updates.discord.com",
             "streamkit.discord.com",
             "latency.discord.media",
+            "discord.design",
+            "discord.dev",
+            "discordpartygames.com",
+            "discordsays.com",
+            "discord-attachments-uploads-prd.storage.googleapis.com",
         ],
         remote_domains_url="https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/discord",
         remote_domains_format="v2fly",
@@ -144,6 +159,15 @@ CATALOG: list[Preset] = [
             "jnn-pa.googleapis.com",
             "wide-youtube.l.google.com",
             "youtube-ui.l.google.com",
+            "withyoutube.com",
+            "youtube.ru",
+            "youtube.de",
+            "youtube.co.uk",
+            "youtube.fr",
+            "youtube.kz",
+            "youtube.ua",
+            "youtube.by",
+            "youtube.ae",
         ],
         remote_domains_url="https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/youtube",
         remote_domains_format="v2fly",
@@ -239,12 +263,14 @@ CATALOG: list[Preset] = [
             "ttvnw.net",
             "twitchsvc.net",
             "ext-twitch.tv",
+            "live-video.net",
         ],
         remote_domains_url="https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/twitch",
         remote_domains_format="v2fly",
     ),
     Preset(
         id="netflix",
+        processes=["Netflix.exe"],
         name="Netflix",
         category="streaming",
         description="Фильмы и сериалы",
@@ -276,6 +302,10 @@ CATALOG: list[Preset] = [
             "scdn.co",
             "spoti.fi",
             "audio-ak-spotify-com.akamaized.net",
+            "pscdn.co",
+            "spotify.link",
+            "spotifycdn.net",
+            "audio4-ak-spotify-com.akamaized.net",
         ],
         remote_domains_url="https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/spotify",
         remote_domains_format="v2fly",
@@ -287,7 +317,7 @@ CATALOG: list[Preset] = [
         description="Сообщения и звонки",
         color="#2AABEE",
         popular=True,
-        processes=["Telegram.exe"],
+        processes=["Telegram.exe", "TelegramDesktop.exe"],
         domains=[
             "telegram.org",
             "t.me",
@@ -295,12 +325,18 @@ CATALOG: list[Preset] = [
             "telegram.me",
             "telesco.pe",
             "cdn-telegram.org",
+            "tdesktop.com",
+            "telegra.ph",
+            "telegram-cdn.org",
+            "telegram.dog",
+            "tg.dev",
         ],
         remote_domains_url="https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/telegram",
         remote_domains_format="v2fly",
     ),
     Preset(
         id="openai",
+        processes=["ChatGPT.exe"],
         name="ChatGPT / OpenAI",
         category="ai",
         description="ChatGPT и сервисы OpenAI",
@@ -314,12 +350,19 @@ CATALOG: list[Preset] = [
             "oaistatic.com",
             "oaiusercontent.com",
             "openaiapi-site.azureedge.net",
+            "chat.com",
+            "oaistatsig.com",
+            "searchgpt.com",
+            "sora.com",
+            "chatgpt.livekit.cloud",
+            "openai.com.cdn.cloudflare.net",
         ],
         remote_domains_url="https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/openai",
         remote_domains_format="v2fly",
     ),
     Preset(
         id="claude",
+        processes=["Claude.exe"],
         name="Claude / Anthropic",
         category="ai",
         description="Claude AI от Anthropic",
@@ -378,6 +421,10 @@ CATALOG: list[Preset] = [
             "steamstatic.com",
             "steam-chat.com",
             "steamserver.net",
+            "steam.tv",
+            "steam-api.com",
+            "steamconnecttest.com",
+            "s.team",
         ],
         remote_domains_url="https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/steam",
         remote_domains_format="v2fly",
@@ -434,6 +481,7 @@ CATALOG: list[Preset] = [
     ),
     Preset(
         id="github",
+        processes=["GitHubDesktop.exe"],
         name="GitHub",
         category="dev",
         description="Репозитории и проекты",
@@ -456,11 +504,14 @@ CATALOG: list[Preset] = [
         description="Сообщения WhatsApp",
         color="#25D366",
         popular=True,
-        processes=["WhatsApp.exe"],
+        processes=["WhatsApp.exe", "WhatsApp.Root.exe"],
         domains=[
             "whatsapp.com",
             "whatsapp.net",
             "wa.me",
+            "whatsapp.cc",
+            "whatsapp.org",
+            "whatsapp.tv",
         ],
         remote_domains_url="https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/whatsapp",
         remote_domains_format="v2fly",

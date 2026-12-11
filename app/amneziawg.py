@@ -48,6 +48,41 @@ def powershell(script, timeout=20):
                     "$OutputEncoding = [Console]::OutputEncoding; " + script], timeout)
 
 
+DIRECT_HOSTS = ("www.microsoft.com", "www.mozilla.org")
+TUNNEL_HOSTS = ("one.one.one.one", "www.wikipedia.org")
+
+
+def probe_path(port, hosts, timeout=4):
+    for host in hosts:
+        started = time.monotonic()
+        try:
+            check_https_proxy(port, host, timeout=timeout)
+            return round((time.monotonic() - started) * 1000)
+        except (OSError, ValueError):
+            log.warning("HTTPS probe failed for %s", host)
+    return None
+
+
+def configure_uplink(config, uplink, profile):
+    # Windows may block public UDP DNS or require the LAN resolver.
+    for value in uplink.get("DnsServers") or []:
+        address = ipaddress.ip_address(value)
+        if address.version == 4 and not (address.is_loopback or address.is_unspecified):
+            for server in config["dns"]["servers"]:
+                if server["tag"] in ("dns-direct", "dns-bootstrap"):
+                    server["address"] = f"udp://{address}"
+            break
+    occupied = [ipaddress.ip_network(v.strip(), strict=False) for v in
+                [*uplink.get("Networks", []), *profile.interface["address"].split(",")]
+                if ":" not in v]
+    for prefix in ("172.19.0.1/30", "172.30.255.1/30", "10.253.255.1/30", "192.168.253.1/30", "198.18.0.1/30"):
+        if not any(ipaddress.ip_interface(prefix).network.overlaps(net) for net in occupied):
+            config["inbounds"][0]["address"] = [prefix]
+            break
+    else:
+        raise RuntimeError("Не удалось подобрать свободную подсеть для VEIL")
+
+
 def get_uplink(tun_interface):
     # Ignore other VPN default routes when a real gateway is available. Never
     # route AWG's outer packets through our own classifier or another tunnel.
@@ -62,7 +97,12 @@ def get_uplink(tun_interface):
         "$route=$routes | Sort-Object @{Expression={if($adapters[[int]$_.InterfaceIndex].HardwareInterface){0}else{1}}}, "
         "@{Expression={$_.RouteMetric + $_.InterfaceMetric}} | Select-Object -First 1; "
         "if($null -eq $route){throw 'No active uplink with a gateway'}; "
-        "$route | Select-Object InterfaceAlias,InterfaceIndex,NextHop | ConvertTo-Json -Compress"))
+        "$dns=@((Get-DnsClientServerAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4 "
+        "-ErrorAction SilentlyContinue).ServerAddresses | Where-Object { $_ }); "
+        "$nets=@(Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { \"$($_.IPAddress)/$($_.PrefixLength)\" }); "
+        "[pscustomobject]@{InterfaceAlias=[string]$route.InterfaceAlias; InterfaceIndex=[int]$route.InterfaceIndex; "
+        "NextHop=[string]$route.NextHop; DnsServers=[string[]]$dns; Networks=[string[]]$nets} "
+        "| ConvertTo-Json -Compress"))
     if not result or "\ufffd" in result["InterfaceAlias"]:
         raise RuntimeError("Не удалось прочитать имя исходного сетевого интерфейса")
     return result
@@ -202,7 +242,18 @@ class AmneziaWGManager:
                 raise RuntimeError("Нужен официальный AmneziaWG версии 3.1.x. Обновите сетевой runtime.")
             self.router.ensure_binary()
             self._check_cancelled()
+            if self.needs_cleanup:
+                self.stop()
             self.cleanup_stale()
+            with socket.socket() as test:
+                try:
+                    test.bind(("127.0.0.1", settings.socks_port))
+                except OSError:
+                    # Only the session snapshot changes. Never probe another client's SOCKS.
+                    test.bind(("127.0.0.1", 0))
+                    settings = deepcopy(settings)
+                    settings.socks_port = test.getsockname()[1]
+                    log.warning("Configured SOCKS port busy, using %s", settings.socks_port)
             uplink = get_uplink(settings.tun_interface)
             if not uplink:
                 raise RuntimeError("Не найдено прямое подключение к интернету")
@@ -211,6 +262,7 @@ class AmneziaWGManager:
                 "inet4_bind_address": profile.ipv4, "connect_timeout": "8s",
             }, server_host=profile.host)
             config["outbounds"][1]["bind_interface"] = uplink["InterfaceAlias"]
+            configure_uplink(config, uplink, profile)
             log.info("Direct uplink selected: %s (index %s)", uplink["InterfaceAlias"], uplink["InterfaceIndex"])
             endpoints = resolve_endpoint(profile.host)
             endpoint_routes = [address + ("/32" if ipaddress.ip_address(address).version == 4 else "/128")
@@ -218,9 +270,15 @@ class AmneziaWGManager:
             config["inbounds"][0]["route_exclude_address"] = endpoint_routes
             config["route"]["rules"].insert(0, {"ip_cidr": endpoint_routes, "outbound": "direct"})
             config["route"]["rules"].insert(0, {"process_name": ["amneziawg.exe"], "outbound": "direct"})
-            # A dedicated local probe always tests AWG, regardless of selected presets.
+            # Keep diagnostics independent from selected presets and exercise both DNS paths.
+            config["dns"]["rules"][:0] = [
+                {"inbound": ["mixed-in"], "domain": list(DIRECT_HOSTS), "server": "dns-direct"},
+                {"inbound": ["mixed-in"], "domain": list(TUNNEL_HOSTS), "server": "dns-remote"},
+            ]
             config["route"]["rules"].insert(0, {"inbound": ["mixed-in"], "outbound": "proxy"})
-            config["inbounds"][0]["mtu"] = int(profile.interface["mtu"])
+            config["route"]["rules"].insert(0, {
+                "inbound": ["mixed-in"], "domain": list(DIRECT_HOSTS), "outbound": "direct"})
+            config["inbounds"][0]["mtu"] = max(1280, min(1400, int(profile.interface["mtu"])))
             # Capture IPv6 as well, so a selected process cannot bypass AWG via
             # an IPv6 literal or a previously cached AAAA record.
             config["inbounds"][0]["address"].append("fdfe:dcba:9876::1/126")
@@ -240,10 +298,19 @@ class AmneziaWGManager:
                         rules.append(reject)
                     rules.append(rule)
                 config["route"]["rules"] = rules
+            # Resolve once so the service cannot pick an address outside the exclusions.
+            address = next((a for a in endpoints if ":" not in a), endpoints[0])
+            port = profile.endpoint.rsplit(":", 1)[1]
+            profile.peer["endpoint"] = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            PROFILE_PATH.write_bytes(protect_bytes(profile.service_config().encode("utf-8")))
-            # Machine DPAPI also needs a restrictive file ACL, including the parent.
+            # A broad on-link prefix on AWG could eclipse a LAN or DNS gateway.
+            # Only interface-bound sockets use this adapter, via its explicit routes.
+            profile.interface["address"] = ", ".join(
+                f"{ip.ip}/{ip.max_prefixlen}" for ip in
+                (ipaddress.ip_interface(v.strip()) for v in profile.interface["address"].split(","))
+            )
             try:
+                PROFILE_PATH.write_bytes(protect_bytes(profile.service_config().encode("utf-8")))
                 command(["icacls.exe", str(PROFILE_PATH), "/inheritance:r", "/grant:r",
                          "*S-1-5-18:F", "*S-1-5-32-544:F"])
                 log.info("Starting official AmneziaWG 3.1 transport")
@@ -272,38 +339,80 @@ class AmneziaWGManager:
                 self._check_cancelled()
                 # Preserve an explicit physical route while TUN is active. The
                 # native service's own bind cannot override a more specific TUN route.
-                for address in endpoints:
-                    if ipaddress.ip_address(address).version == 4:
-                        route_script = (
-                            f"$prefix='{address}/32'; $index={int(uplink['InterfaceIndex'])}; "
-                            f"$gateway='{ipaddress.ip_address(uplink['NextHop'])}'; "
-                            "$existing=Get-NetRoute -InterfaceIndex $index -DestinationPrefix $prefix -ErrorAction SilentlyContinue; "
-                            "if(-not $existing){ New-NetRoute -InterfaceIndex $index -DestinationPrefix $prefix "
-                            "-NextHop $gateway -RouteMetric 1 -PolicyStore ActiveStore | Out-Null; 'created' }")
-                        if powershell(route_script) == "created":
-                            self._endpoint_routes.append((address + "/32", int(uplink["InterfaceIndex"])))
-                self.router.start(settings, kill_external=False, config=config)
-                # Readiness is an actual HTTPS round trip through AWG, not an open local port.
-                check_https_proxy(settings.socks_port, "one.one.one.one", timeout=12)
+                if ipaddress.ip_address(address).version == 4:
+                    route_script = (
+                        f"$prefix='{address}/32'; $index={int(uplink['InterfaceIndex'])}; "
+                        f"$gateway='{ipaddress.ip_address(uplink['NextHop'])}'; "
+                        "$existing=Get-NetRoute -InterfaceIndex $index -DestinationPrefix $prefix -ErrorAction SilentlyContinue; "
+                        "if(-not $existing){ New-NetRoute -InterfaceIndex $index -DestinationPrefix $prefix "
+                        "-NextHop $gateway -RouteMetric 1 -PolicyStore ActiveStore | Out-Null; 'created' }")
+                    if powershell(route_script) == "created":
+                        self._endpoint_routes.append((address + "/32", int(uplink["InterfaceIndex"]), str(ipaddress.ip_address(uplink["NextHop"]))))
                 self._check_cancelled()
+                # Prove both paths without capturing any Windows traffic. The same
+                # outbound binds and DNS rules are then checked with TUN enabled.
+                local = dict(config, inbounds=[config["inbounds"][1]])
+                self.router.start(settings, kill_external=False, config=local)
+                self._verify_paths(settings.socks_port)
+                self.router.stop()
+                self._check_cancelled()
+                self.router.start(settings, kill_external=False, config=config)
+                latency = self._verify_paths(settings.socks_port)
                 self.active_settings = deepcopy(settings)
                 log.info("AmneziaWG tunnel verified; split routing active")
+                return latency
             except Exception:
                 self.stop()
+                PROFILE_PATH.unlink(missing_ok=True)
                 raise
+
+    def _verify_paths(self, port):
+        self._check_cancelled()
+        if probe_path(port, DIRECT_HOSTS) is None:
+            raise RuntimeError("Не удалось проверить прямой доступ. Маршрутизация отменена.")
+        self._check_cancelled()
+        latency = probe_path(port, TUNNEL_HOSTS, timeout=6)
+        if latency is None:
+            raise RuntimeError("Нет ответа через AWG. Проверьте профиль и сервер.")
+        self._check_cancelled()
+        return latency
 
     def stop(self):
         with self._lock:
-            self.router.stop()
+            errors = []
+            try:
+                self.router.stop()
+            except Exception as exc:
+                errors.append(exc)
             if self._owned:
-                self._remove_service()
-            for prefix, index in list(self._endpoint_routes):
-                powershell(f"Get-NetRoute -DestinationPrefix '{prefix}' -InterfaceIndex {index} "
-                           "-ErrorAction SilentlyContinue | Where-Object { $_.RouteMetric -eq 1 } | "
-                           "Remove-NetRoute -Confirm:$false -ErrorAction Stop")
-                self._endpoint_routes.remove((prefix, index))
+                try:
+                    self._remove_service()
+                except Exception as exc:
+                    errors.append(exc)
+            for route in list(self._endpoint_routes):
+                prefix, index, gateway = route
+                try:
+                    powershell(f"Get-NetRoute -DestinationPrefix '{prefix}' -InterfaceIndex {index} "
+                               f"-NextHop '{gateway}' -PolicyStore ActiveStore -ErrorAction SilentlyContinue | "
+                               "Where-Object { $_.RouteMetric -eq 1 } | Remove-NetRoute -Confirm:$false")
+                    self._endpoint_routes.remove(route)
+                except Exception as exc:
+                    errors.append(exc)
             self.active_settings = None
+            if errors:
+                raise RuntimeError("Не удалось завершить очистку VEIL: " + " / ".join(map(str, errors)))
             log.info("VEIL tunnel disconnected")
+
+    @property
+    def needs_cleanup(self):
+        return bool(self._owned or self.router.running or self._endpoint_routes)
+
+    def check_paths(self, port):
+        if service_state() != 4:
+            return False, None, None
+        direct = probe_path(port, DIRECT_HOSTS)
+        latency = probe_path(port, TUNNEL_HOSTS) if direct is not None else None
+        return True, direct, latency
 
     def telemetry(self):
         """No private keys: query only transfer and handshake via official awg CLI."""

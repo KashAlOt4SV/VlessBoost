@@ -82,7 +82,7 @@ def collect_routes(settings: Settings) -> tuple[list[str], list[str], list[str]]
             out.append(x)
         return out
 
-    return uniq(processes), uniq(domains), uniq(ips)
+    return uniq(processes + [name.lower() for name in processes]), uniq_list(domains), uniq(ips)
 
 
 def build_singbox_config(settings: Settings, *, proxy_outbound=None, server_host=None) -> dict[str, Any]:
@@ -162,6 +162,7 @@ def build_singbox_config(settings: Settings, *, proxy_outbound=None, server_host
             "final": "dns-direct",
             "strategy": "ipv4_only",
             "independent_cache": True,
+            "reverse_mapping": True,
         },
         "inbounds": [
             {
@@ -194,6 +195,7 @@ def build_singbox_config(settings: Settings, *, proxy_outbound=None, server_host
         ],
         "route": {
             "auto_detect_interface": True,
+            "find_process": bool(processes),
             "rules": route_rules,
             "final": "direct",
         },

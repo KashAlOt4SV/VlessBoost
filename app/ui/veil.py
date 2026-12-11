@@ -4,33 +4,35 @@ from __future__ import annotations
 from collections import deque
 from copy import deepcopy
 import logging
-import math
+import re
 import queue
 import sys
 import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal, QObject, QVariantAnimation, QEasingCurve, QRectF, QPointF
-from PySide6.QtGui import QColor, QPainter, QPen, QPainterPath, QLinearGradient, QRadialGradient, QFont, QIcon, QPixmap
+from PySide6.QtCore import Qt, QTimer, QSize, QMargins, QVariantAnimation, QEasingCurve, QPointF
+from PySide6.QtGui import QColor, QBrush, QLinearGradient, QPainter, QPen, QPainterPath, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton, QVBoxLayout,
-    QHBoxLayout, QGridLayout, QStackedWidget, QScrollArea, QLineEdit,
+    QHBoxLayout, QStackedWidget, QScrollArea, QLineEdit,
     QPlainTextEdit, QFileDialog, QDialog, QDialogButtonBox, QTableWidget,
-    QTableWidgetItem, QHeaderView, QAbstractItemView, QComboBox, QSystemTrayIcon, QMenu,
-    QAbstractButton,
+    QTableWidgetItem, QHeaderView, QAbstractItemView, QSystemTrayIcon, QMenu,
+    QToolButton, QButtonGroup, QGraphicsOpacityEffect, QGraphicsColorizeEffect,
 )
 
-from app import __version__
+from PySide6.QtCharts import QChart, QChartView, QSplineSeries, QValueAxis
+import qtawesome as qta
+
+from app import __version__, veil_ota
 from app.amneziawg import AmneziaWGManager, find_binary
 from app.awg_profile import parse_awg_profile
-from app.connection_check import check_https_proxy
 from app.list_updater import update_all_remote
 from app.paths import LOG_PATH
 from app.log_utils import redact
 from app.presets import CATALOG
 from app.settings import load_settings, save_settings
-from app.ui.veil_theme import STYLE, BG, BLUE, GREEN, MUTED
+from app.ui.veil_theme import STYLE, BLUE, MUTED
 
 log = logging.getLogger(__name__)
 
@@ -45,59 +47,11 @@ def label(text, kind=None):
 
 
 def button(text, callback, primary=False):
-    item = GlowButton(text)
+    item = QPushButton(text)
     item.setProperty("primary", primary)
     item.setCursor(Qt.CursorShape.PointingHandCursor)
     item.clicked.connect(callback)
     return item
-
-
-class GlowButton(QPushButton):
-    """A 120 ms border highlight painted in place, without stylesheet churn."""
-    def __init__(self, text):
-        super().__init__(text)
-        self.glow = 0.
-        self.motion = QVariantAnimation(self)
-        self.motion.setDuration(120)
-        self.motion.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.motion.valueChanged.connect(self._frame)
-
-    def _frame(self, value):
-        self.glow = float(value)
-        self.update()
-
-    def _hover(self, value):
-        self.motion.stop()
-        settings = getattr(self.window(), "settings", None)
-        if settings and settings.reduce_motion:
-            self._frame(value)
-            return
-        self.motion.setStartValue(self.glow)
-        self.motion.setEndValue(value)
-        self.motion.start()
-
-    def enterEvent(self, event):
-        if self.isEnabled():
-            self._hover(1.)
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hover(0.)
-        super().leaveEvent(event)
-
-    def hideEvent(self, event):
-        self.motion.stop()
-        self.glow = 0.
-        super().hideEvent(event)
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if self.glow > .01 and self.isEnabled():
-            p = QPainter(self)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor(150, 202, 255, round(150*self.glow)), 1))
-            p.drawRoundedRect(QRectF(.5, .5, self.width()-1, self.height()-1), 7, 7)
 
 
 def box(parent=None, margins=20, gap=12, horizontal=False):
@@ -127,110 +81,142 @@ def bolt_icon():
     return QIcon(pix)
 
 
+IMAGES = Path(__file__).resolve().parents[1] / "image"
+
+
 def nav_icon(kind):
-    pix = QPixmap(20, 20)
-    pix.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(QPen(QColor("#9db7d1"), 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-    if kind == 0:
-        path = QPainterPath(QPointF(1, 10))
-        for x, y in [(5, 10), (7, 3), (11, 17), (14, 8), (16, 10), (19, 10)]:
-            path.lineTo(x, y)
-        p.drawPath(path)
-    elif kind == 1:
-        for start, end in [((10, 6), (10, 10)), ((4, 10), (16, 10)), ((4, 10), (4, 14)), ((16, 10), (16, 14))]:
-            p.drawLine(QPointF(*start), QPointF(*end))
-        for x, y in [(8, 2), (2, 14), (14, 14)]:
-            p.drawRoundedRect(QRectF(x, y, 4, 4), 1, 1)
-    elif kind == 2:
-        for y, x in [(4, 6), (10, 14), (16, 9)]:
-            p.drawLine(2, y, 18, y)
-            p.setBrush(QColor("#0e141b"))
-            p.drawEllipse(QPointF(x, y), 2.2, 2.2)
-    else:
-        p.drawLine(3, 5, 7, 9)
-        p.drawLine(7, 9, 3, 13)
-        p.drawLine(10, 14, 17, 14)
-    p.end()
-    return QIcon(pix)
+    icon = ("house", "tree-structure", "gear", "clipboard-text")[kind]
+    return qta.icon("ph." + icon, color="#e1e6ee", color_on="#1daaff")
 
 
-class Toggle(QAbstractButton):
-    """One small painted surface. No animated geometry, shadows or layout."""
+def service_icon(preset):
+    brands = {"facebook": "meta", "twitter": "x-twitter", "browsers": "chrome"}
+    name = brands.get(preset.id, preset.id)
+    color = {"discord": "#8391ff", "steam": "#79c7ff", "github": "#ffffff", "tiktok": "#68ece7",
+             "twitter": "#ffffff", "linkedin": "#42aaff", "youtube": "#ff384c"}.get(preset.id, preset.color)
+    if name in {"discord", "youtube", "meta", "instagram", "x-twitter", "tiktok", "twitch",
+                "spotify", "telegram", "reddit", "steam", "cloudflare", "google", "github",
+                "whatsapp", "linkedin", "chrome"}:
+        return qta.icon("fa6b." + name, color=color)
+    glyph = {"netflix": "film-strip", "openai": "chat-circle-dots", "claude": "asterisk",
+             "gemini": "sparkle", "epic": "game-controller", "speedtest": "gauge",
+             "custom": "sliders-horizontal"}.get(name, "stack")
+    return qta.icon("ph." + glyph, color=color)
+
+
+class Toggle(QToolButton):
     def __init__(self, checked=False, reduce_motion=False):
         super().__init__()
         self.setCheckable(True)
-        self.setChecked(checked)
-        self.setFixedSize(42, 26)
+        self.setFixedSize(48, 34)
+        self.setStyleSheet("QToolButton {background: transparent; border: 0} "
+                           "QToolButton:focus {border: 1px solid #269eff; border-radius: 6px}")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.reduce_motion = reduce_motion
-        self.position = float(checked)
         self.animation = QVariantAnimation(self)
-        self.animation.setDuration(140)
-        self.animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.animation.valueChanged.connect(self._value)
+        self.animation.setDuration(190)
+        self.animation.setEasingCurve(QEasingCurve.Type.OutBack)
+        self.animation.setStartValue(31)
+        self.animation.setEndValue(42)
+        self.animation.valueChanged.connect(lambda size: self.setIconSize(QSize(size, size)))
+        self.setIconSize(QSize(42, 42))
+        self.setChecked(checked)
+        self._toggle(checked)
         self.toggled.connect(self._toggle)
 
-    def _value(self, value):
-        self.position = value
-        self.update()
-
     def _toggle(self, checked):
+        self.setIcon(qta.icon("ph.toggle-right-fill" if checked else "ph.toggle-left-fill",
+                              color="#139aff" if checked else "#788391", scale_factor=1.15))
         self.animation.stop()
-        if self.reduce_motion or not self.isVisible() or not self.underMouse():
-            self._value(float(checked))
-            return
-        self.animation.setStartValue(self.position)
-        self.animation.setEndValue(float(checked))
-        self.animation.start()
-
-    def hideEvent(self, event):
-        self.animation.stop()
-        self.position = float(self.isChecked())
-        super().hideEvent(event)
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        off, on = QColor("#293748"), QColor(BLUE)
-        color = QColor(*[round(a + (b-a)*self.position) for a, b in zip(off.getRgb()[:3], on.getRgb()[:3])])
-        p.setBrush(color)
-        p.drawRoundedRect(QRectF(1, 4, 40, 20), 10, 10)
-        p.setBrush(QColor("#0b1521") if self.isChecked() else QColor("#a6b2c2"))
-        p.drawEllipse(QRectF(4 + 20*self.position, 7, 14, 14))
-        if self.hasFocus():
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor(BLUE), 1))
-            p.drawRoundedRect(QRectF(.5, .5, 41, 25), 7, 7)
+        self.setIconSize(QSize(42, 42))
+        if not self.reduce_motion and self.isVisible() and self.underMouse():
+            self.animation.start()
 
 
 class Hero(QFrame):
     def __init__(self):
         super().__init__()
+        path = (IMAGES / "veil-wave.png").as_posix()
+        self.setStyleSheet('QFrame#connection {border-image: url("' + path + '") 0 0 0 0 stretch stretch;'
+                           'border: 1px solid #354050; border-radius: 13px}')
+        self.setObjectName("connection")
         self.setMinimumHeight(210)
-        self.connected = False
-        self.busy = False
-        self.phase = 0.
+        # Native Qt effects illuminate the original texture. Only the background
+        # participates, keeping text, controls and their hit targets stationary.
+        self.light = QWidget(self)
+        self.light.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.wave = QFrame(self.light)
+        self.wave.setObjectName("connection")
+        self.tint = QGraphicsColorizeEffect(self.wave)
+        self.wave.setGraphicsEffect(self.tint)
+        self.mask_effect = QGraphicsOpacityEffect(self.light)
+        self.mask_effect.setOpacity(1)
+        self.light.setGraphicsEffect(self.mask_effect)
+        self.light.hide()
+        self.indicator = QLabel(self)
+        self.connected = self.busy = False
         self.motion = True
+        self.success = False
+        self.epoch = time.monotonic()
         self.timer = QTimer(self)
-        self.timer.setInterval(40)
+        self.timer.setInterval(33)
         self.timer.timeout.connect(self._tick)
+        self.set_state(False, False, True)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.light.setGeometry(self.rect())
+        self.wave.setGeometry(self.rect())
 
     def _tick(self):
-        self.phase = (self.phase + .035) % (math.pi * 2)
-        self.update()
+        elapsed = time.monotonic() - self.epoch
+        if self.busy:
+            angle = int(elapsed * 30) % 30 * 12
+            self.indicator.setPixmap(qta.icon("ph.spinner-gap-bold", color=BLUE,
+                                              rotated=angle).pixmap(24, 24))
+        if self.success:
+            t = elapsed / 1.65
+            if t >= 1:
+                self.success = False
+                self._sync()
+                return
+            # One broad teal crest, then a soft fade back to the idle blue.
+            center = 0.18 + 1.05 * (1 - (1 - t) ** 2)
+            spread = 0.55
+            alpha = min(1., 6 * t, 3 * (1 - t))
+        elif self.busy and not self.connected:
+            center = 0.04 + 1.34 * ((elapsed / 2.45) % 1)
+            spread, alpha = 0.36, 0.95
+        else:
+            return
+        gradient = QLinearGradient((center - spread) * self.width(), self.height() * .65,
+                                   (center + spread) * self.width(), self.height() * .35)
+        for pos, intensity in ((0., 0.), (.25, .23), (.5, 1.), (.75, .23), (1., 0.)):
+            gradient.setColorAt(pos, QColor(0, 0, 0, round(255 * alpha * intensity)))
+        self.mask_effect.setOpacityMask(QBrush(gradient))
 
     def set_state(self, connected, busy, motion):
+        self.success = bool(connected and not busy and not self.connected and self.busy and motion)
         self.connected, self.busy, self.motion = connected, busy, motion
+        self.epoch = time.monotonic()
+        self.tint.setColor(QColor("#008965" if self.success else "#00598a"))
+        self.tint.setStrength(.82)
+        if busy:
+            self.indicator.setPixmap(qta.icon("ph.spinner-gap-bold", color=BLUE).pixmap(24, 24))
+        else:
+            self.indicator.setPixmap(qta.icon("ph.circle-fill", color="#1ee87b" if connected else MUTED).pixmap(20, 20))
         self._sync()
-        self.update()
 
     def _sync(self):
-        if self.busy and self.motion and self.isVisible() and not self.window().isMinimized():
-            self.timer.start()
+        active = self.motion and self.isVisible() and not self.window().isMinimized()
+        if not active:
+            self.success = False
+        self.light.setVisible(active and (self.success or (self.busy and not self.connected)))
+        if active and (self.busy or self.success):
+            self._tick()
+            if self.busy or self.success:
+                self.timer.start()
         else:
             self.timer.stop()
 
@@ -239,80 +225,76 @@ class Hero(QFrame):
         super().showEvent(event)
 
     def hideEvent(self, event):
+        self.success = False
         self.timer.stop()
         super().hideEvent(event)
 
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        gradient = QLinearGradient(0, 0, self.width(), self.height())
-        gradient.setColorAt(0, QColor("#192c42"))
-        gradient.setColorAt(.65, QColor("#121d2b"))
-        gradient.setColorAt(1, QColor("#101923"))
-        p.setBrush(gradient)
-        p.setPen(QPen(QColor("#2b425b"), 1))
-        p.drawRoundedRect(QRectF(.5, .5, self.width()-1, self.height()-1), 13, 13)
-        center = QPointF(self.width()-112, 90)
-        glow = QRadialGradient(center, 105)
-        glow.setColorAt(0, QColor(90, 165, 255, 38))
-        glow.setColorAt(1, QColor(90, 165, 255, 0))
-        p.setBrush(glow)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(center, 103, 103)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        for radius in (42, 64, 86):
-            p.setPen(QPen(QColor("#2c4561"), 1))
-            p.drawEllipse(center, radius, radius)
-        p.setPen(QPen(QColor(BLUE), 2))
-        path = QPainterPath(center + QPointF(5, -24))
-        for point in [(-16, 3), (-1, 3), (-6, 25), (18, -7), (4, -7), (5, -24)]:
-            path.lineTo(center + QPointF(*point))
-        p.drawPath(path)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(GREEN if self.connected else BLUE))
-        angle = self.phase if self.busy else -.7
-        p.drawEllipse(center + QPointF(64*math.cos(angle), 64*math.sin(angle)), 4, 4)
 
-
-class LatencyChart(QWidget):
+class LatencyChart(QStackedWidget):
+    """Qt Charts owns interpolation and animation. Missing probes split the series."""
     def __init__(self):
         super().__init__()
         self.samples = deque(maxlen=30)
-        self.setMinimumHeight(112)
+        self.setMinimumHeight(125)
+        self.empty = label("График появится после первой успешной проверки", "muted")
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.addWidget(self.empty)
+        self.plot = QChart()
+        self.plot.legend().hide()
+        self.plot.setBackgroundVisible(False)
+        self.plot.setMargins(QMargins(0, 0, 0, 0))
+        self.plot.setAnimationDuration(390)
+        self.plot.setAnimationEasingCurve(QEasingCurve.Type.OutCubic)
+        self.x, self.y = QValueAxis(), QValueAxis()
+        self.x.setRange(0, 29)
+        self.x.setTickCount(10)
+        self.x.setLabelsVisible(False)
+        self.y.setLabelFormat("%.0f")
+        self.y.setLabelsColor(QColor("#c1cbd9"))
+        for axis, side in ((self.x, Qt.AlignmentFlag.AlignBottom), (self.y, Qt.AlignmentFlag.AlignLeft)):
+            axis.setGridLineColor(QColor("#2b3541"))
+            axis.setLineVisible(False)
+            self.plot.addAxis(axis, side)
+        view = QChartView(self.plot)
+        view.setStyleSheet("background: transparent; border: none")
+        view.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.addWidget(view)
+        self.setToolTip("Отклик HTTPS через туннель, мс. Разрыв линии означает пропуск замера.")
 
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        area = QRectF(0, 8, self.width(), self.height()-18)
-        p.setPen(QPen(QColor("#22303f"), 1, Qt.PenStyle.DotLine))
-        for fraction in (0, .5, 1):
-            y = area.top() + area.height()*fraction
-            p.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
-        if not self.samples:
-            p.setPen(QColor(MUTED))
-            p.drawText(area, Qt.AlignmentFlag.AlignCenter, "График появится после подключения")
-            return
-        top = max(100, max((v or 0) for v in self.samples)*1.3)
-        path = QPainterPath()
-        has_point = False
-        for i, value in enumerate(self.samples):
-            if value is None:
-                has_point = False
+    def reset(self):
+        self.samples.clear()
+        self.plot.removeAllSeries()
+        self.setCurrentIndex(0)
+
+    def add_sample(self, value):
+        self.samples.append(value)
+        groups = []
+        current = []
+        for i, sample in enumerate(self.samples):
+            if sample is None:
+                current = []
                 continue
-            point = QPointF(area.left()+area.width()*i/29, area.bottom()-area.height()*value/top)
-            if has_point:
-                path.lineTo(point)
-            else:
-                path.moveTo(point)
-            has_point = True
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(BLUE))
-            p.drawEllipse(point, 2.5, 2.5)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor(100, 174, 255, 25), 8))
-        p.drawPath(path)
-        p.setPen(QPen(QColor(BLUE), 1.8))
-        p.drawPath(path)
+            if not current:
+                groups.append(current)
+            current.append(QPointF(i, sample))
+        if not groups:
+            self.setCurrentIndex(0)
+            return
+        self.setCurrentIndex(1)
+        animate = self.isVisible() and not self.window().isMinimized() and not self.window().settings.reduce_motion
+        self.plot.setAnimationOptions(QChart.AnimationOption.SeriesAnimations if animate else QChart.AnimationOption.NoAnimation)
+        self.y.setRange(0, max(40, ((max(v or 0 for v in self.samples) * 1.15 // 20) + 1) * 20))
+        if len(groups) != len(self.plot.series()):
+            self.plot.removeAllSeries()
+            for group in groups:
+                series = QSplineSeries()
+                series.setPen(QPen(QColor("#1cb7ff"), 2.5))
+                self.plot.addSeries(series)
+                series.attachAxis(self.x)
+                series.attachAxis(self.y)
+        for series, points in zip(self.plot.series(), groups):
+            series.setPointsVisible(len(points) < 3)
+            series.replace(points)
 
 
 class LogBridge(logging.Handler):
@@ -341,9 +323,13 @@ class VeilWindow(QMainWindow):
         self.started = None
         self._telemetry_pending = False
         self._last_probe = 0.
+        self._checking = False
+        self._direct_errors = self._tunnel_errors = 0
         self._last_transfer = None
         self._session_id = 0
-        self._last_log_filter = "Все события"
+        self._release = None
+        self._ota_cancel = threading.Event()
+        self._installing = False
         self.records = deque(maxlen=1000)
         self.setWindowTitle("VEIL · Network Accelerator")
         self.resize(1220, 840)
@@ -372,50 +358,36 @@ class VeilWindow(QMainWindow):
         root = box(central, 0, 0, horizontal=True)
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(205)
+        sidebar.setFixedWidth(230)
         side = box(sidebar, 18, 9)
-        brand = box(gap=9, horizontal=True)
+        brand = box(margins=12, gap=9, horizontal=True)
         mark = QLabel()
-        mark.setPixmap(bolt_icon().pixmap(29, 29))
+        mark.setPixmap(bolt_icon().pixmap(48, 48))
         brand.addWidget(mark)
         name = label("VEIL")
-        name.setStyleSheet("font-size: 21px; font-weight: 600; letter-spacing: 3px")
+        name.setStyleSheet("font-size: 31px; font-weight: 800; letter-spacing: 3px")
         brand.addWidget(name)
         brand.addStretch()
         side.addLayout(brand)
-        side.addWidget(label("NETWORK ACCELERATOR", "eyebrow"))
         side.addSpacing(30)
         self.nav = []
         for index, text in enumerate(("Главная", "Маршрутизация", "Настройки", "Журнал событий")):
             item = button(text, lambda checked=False, i=index: self._navigate(i))
             item.setIcon(nav_icon(index))
+            item.setIconSize(QSize(23, 23))
             item.setProperty("nav", True)
             item.setCheckable(True)
             side.addWidget(item)
             self.nav.append(item)
         self.nav[0].setChecked(True)
         side.addStretch()
-        engine = QFrame()
-        engine.setObjectName("engine")
-        engine_box = box(engine, 13, 8)
-        self.engine_status = label("●  ПРОВЕРКА ЯДРА", "eyebrow")
-        self.engine_status.setStyleSheet("color: #6ee7bd; letter-spacing: 1px; font-size: 10px")
-        engine_box.addWidget(self.engine_status)
-        engine_box.addWidget(label("AmneziaWG 3.1", "section"))
-        engine_box.addWidget(label("Выборочный маршрут", "muted"))
-        side.addWidget(engine)
-        side.addSpacing(8)
-        side.addWidget(label("Windows  ·  " + __version__, "muted"))
+        self.top_status = label("●  Не подключено")
+        side.addWidget(self.top_status)
+        self.engine_status = label("Проверка ядра", "muted")
+        side.addWidget(self.engine_status)
+        side.addWidget(label("VEIL " + __version__, "muted"))
         root.addWidget(sidebar)
         right = box(margins=0, gap=0)
-        topbar = QFrame()
-        topbar.setObjectName("topbar")
-        top = box(topbar, 14, 8, horizontal=True)
-        top.addWidget(label("РАЗДЕЛЬНЫЙ ТУННЕЛЬ", "eyebrow"))
-        top.addStretch()
-        self.top_status = label("●  Не подключено", "muted")
-        top.addWidget(self.top_status)
-        right.addWidget(topbar)
         self.stack = QStackedWidget()
         right.addWidget(self.stack, 1)
         for build_page in (self._home, self._routing, self._settings, self._logs):
@@ -433,84 +405,65 @@ class VeilWindow(QMainWindow):
         self.notice.hide()
         right.addWidget(self.notice)
 
-    def _heading(self, layout, title, description):
-        row = box(margins=0, horizontal=True)
-        texts = box(margins=0, gap=6)
-        texts.addWidget(label(title, "title"))
-        texts.addWidget(label(description, "muted"))
-        row.addLayout(texts, 1)
-        row.addWidget(label("AWG / 3.1", "badge"), 0, Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(row)
-
     def _home(self, layout):
-        self._heading(layout, "Обзор подключения", "Ваш трафик. Ваш маршрут. Полный контроль.")
+        layout.addWidget(label("Обзор подключения", "title"))
         self.hero = Hero()
-        content = box(self.hero, 24, 8)
-        content.addWidget(label("ЗАЩИЩЁННЫЙ МАРШРУТ", "eyebrow"))
+        content = box(self.hero, 29, 10)
+        status = box(margins=0, horizontal=True)
+        status.addWidget(self.hero.indicator)
         self.connection_title = label("Готовы к подключению")
-        self.connection_title.setStyleSheet("font-size: 26px; font-weight: 600")
-        content.addWidget(self.connection_title)
-        content.addWidget(label("Только выбранные приложения и сайты используют туннель.", "muted"))
-        content.addStretch()
-        bottom = box(margins=0, horizontal=True)
-        server = box(margins=0, gap=5)
+        self.connection_title.setStyleSheet("font-size: 30px; font-weight: 700")
+        status.addWidget(self.connection_title, 1)
+        content.addLayout(status)
         self.server_label = label("Добавьте профиль AmneziaWG", "section")
         self.session_label = label("UDP  ·  Раздельная маршрутизация", "muted")
-        server.addWidget(self.server_label)
-        server.addWidget(self.session_label)
-        bottom.addLayout(server, 1)
-        self.connect_button = button("Подключить  →", self._connect, True)
-        self.connect_button.setMinimumWidth(145)
-        bottom.addWidget(self.connect_button, 0, Qt.AlignmentFlag.AlignBottom)
-        content.addLayout(bottom)
-        layout.addWidget(self.hero)
+        content.addWidget(self.server_label)
+        content.addWidget(self.session_label)
+        content.addStretch()
+        self.connect_button = button("Подключить", self._connect, True)
+        self.connect_button.setIcon(qta.icon("ph.power-bold", color="white"))
+        self.connect_button.setIconSize(QSize(21, 21))
+        self.connect_button.setMinimumSize(178, 45)
+        content.addWidget(self.connect_button, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.hero, 4)
+        graph = card()
+        body = box(graph, 20, 6)
         metrics = box(margins=0, gap=12, horizontal=True)
         self.metric_values, self.metric_notes = [], []
-        for title, note in (("ОТКЛИК ТУННЕЛЯ", "HTTPS через AWG"), ("ВХОДЯЩИЙ ТРАФИК", "Счётчики сетевого ядра"), ("СОСТОЯНИЕ ТУННЕЛЯ", "Ожидание подключения")):
-            panel = card()
-            inner = box(panel, 16, 7)
-            inner.addWidget(label(title, "muted"))
+        for title, note in (("Отклик HTTPS", "Через AWG"), ("Входящая скорость", "Счётчики сетевого ядра")):
+            inner = box(margins=0, gap=2)
+            inner.addWidget(label(title))
             value = label("—", "metric")
             inner.addWidget(value)
             info = label(note, "muted")
             inner.addWidget(info)
             self.metric_values.append(value)
             self.metric_notes.append(info)
-            metrics.addWidget(panel, 1)
-        layout.addLayout(metrics)
-        graph = card()
-        body = box(graph, 18, 8)
+            metrics.addLayout(inner, 1)
+        body.addLayout(metrics)
+        self.chart = LatencyChart()
+        body.addWidget(self.chart, 1)
         header = box(margins=0, horizontal=True)
-        header.addWidget(label("Стабильность соединения", "section"))
-        header.addStretch()
-        period = label("30 последних проверок", "muted")
+        header.addWidget(label("Стабильность соединения", "muted"), 1)
+        period = label("30 проверок  ·  каждые 10 с", "muted")
         period.setWordWrap(False)
         header.addWidget(period)
         body.addLayout(header)
-        self.chart = LatencyChart()
-        body.addWidget(self.chart)
-        body.addWidget(label("Отклик HTTPS: соединение, TLS и ответ сервера · проверка раз в 10 секунд", "muted"))
-        layout.addWidget(graph)
+        layout.addWidget(graph, 5)
         routes = card()
-        inner = box(routes, 18, 10)
-        heading = box(margins=0, horizontal=True)
-        heading.addWidget(label("Выбрано для маршрута", "section"))
-        heading.addStretch()
-        heading.addWidget(button("Управление  ↗", lambda: self._navigate(1)))
-        inner.addLayout(heading)
+        heading = box(routes, 15, 15, horizontal=True)
+        heading.addWidget(label("Через туннель", "section"))
+        self.home_icons = [QLabel() for _ in range(3)]
+        for icon in self.home_icons:
+            heading.addWidget(icon)
         self.home_routes = label("")
         self.home_routes.setWordWrap(True)
-        inner.addWidget(self.home_routes)
+        heading.addWidget(self.home_routes, 1)
+        heading.addWidget(button("Управление  ↗", lambda: self._navigate(1)))
         layout.addWidget(routes)
-        layout.addStretch()
 
     def _routing(self, layout):
-        self._heading(layout, "Маршрутизация", "Выберите, какой трафик направлять через туннель.")
-        intro = card()
-        inner = box(intro, 18, 7)
-        inner.addWidget(label("Раздельная маршрутизация", "section"))
-        inner.addWidget(label("Выбранные процессы, домены и IP → AmneziaWG. Остальной трафик → напрямую.", "muted"))
-        layout.addWidget(intro)
+        layout.addWidget(label("Маршрутизация", "title"))
         tools = box(margins=0, horizontal=True)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Найти приложение или сервис…")
@@ -522,7 +475,9 @@ class VeilWindow(QMainWindow):
         tools.addWidget(button("+  Приложение", self._add_application, True))
         layout.addLayout(tools)
         self.table = QTableWidget(len(CATALOG), 3)
-        self.table.setHorizontalHeaderLabels(["ПРИЛОЖЕНИЕ / СЕРВИС", "ПРАВИЛО", "ТУННЕЛЬ"])
+        self.table.setHorizontalHeaderLabels(["Приложение / сервис", "Правило", "Туннель"])
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.table.setIconSize(QSize(28, 28))
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
@@ -535,11 +490,12 @@ class VeilWindow(QMainWindow):
         self.toggles = []
         for row, preset in enumerate(CATALOG):
             self.table.setRowHeight(row, 54)
-            self.table.setItem(row, 0, QTableWidgetItem(preset.name))
-            description = ", ".join(preset.processes[:2]) or preset.description
+            self.table.setItem(row, 0, QTableWidgetItem(service_icon(preset), "  " + preset.name))
+            description = ("Процесс и домены" if preset.domains else "Процесс") if preset.processes else (
+                "Домены" if preset.domains else preset.description)
             detail = QTableWidgetItem(description)
             detail.setForeground(QColor(MUTED))
-            detail.setToolTip(preset.description)
+            detail.setToolTip(preset.description + "  " + ", ".join(preset.processes))
             self.table.setItem(row, 1, detail)
             wrapper = QWidget()
             inner = box(wrapper, 0, horizontal=True)
@@ -557,14 +513,16 @@ class VeilWindow(QMainWindow):
         self.custom_domains.setPlaceholderText("Домены: example.com, example.org")
         self.custom_processes = QLineEdit(", ".join(self.settings.custom_processes))
         self.custom_processes.setPlaceholderText("Процессы: game.exe, browser.exe")
-        inner.addWidget(self.custom_domains)
-        inner.addWidget(self.custom_processes)
-        inner.addWidget(button("Сохранить правила", self._save_custom), 0, Qt.AlignmentFlag.AlignRight)
+        fields = box(margins=0, horizontal=True)
+        fields.addWidget(self.custom_domains)
+        fields.addWidget(self.custom_processes)
+        fields.addWidget(button("Сохранить правила", self._save_custom, True))
+        inner.addLayout(fields)
         layout.addWidget(custom)
         layout.addWidget(label("Изменения маршрута применяются при следующем подключении. Локальная сеть остаётся напрямую.", "muted"))
 
     def _settings(self, layout):
-        self._heading(layout, "Настройки", "Профиль подключения и поведение клиента.")
+        layout.addWidget(label("Настройки", "title"))
         profile = card()
         inner = box(profile, 20, 13)
         inner.addWidget(label("Профиль подключения", "section"))
@@ -593,6 +551,10 @@ class VeilWindow(QMainWindow):
             ("route_ips", "Маршрутизация по IP-листам", "Использовать загруженные списки IP выбранных сервисов"),
         ):
             row = box(margins=0, gap=15, horizontal=True)
+            icon = QLabel()
+            glyph = ("desktop", "sparkle", "squares-four", "globe", "stack")[len(self.preference_toggles)]
+            icon.setPixmap(qta.icon("ph." + glyph, color="#e1e6ee").pixmap(24, 24))
+            row.addWidget(icon)
             texts = box(margins=0, gap=4)
             texts.addWidget(label(title))
             texts.addWidget(label(note, "muted"))
@@ -602,7 +564,7 @@ class VeilWindow(QMainWindow):
             toggle.toggled.connect(lambda value, name=field: self._preference(name, value))
             self.preference_toggles.append(toggle)
             row.addWidget(toggle)
-            inner.addSpacing(12)
+            inner.addSpacing(4)
             inner.addLayout(row)
         layout.addWidget(behavior)
         network = card()
@@ -612,24 +574,41 @@ class VeilWindow(QMainWindow):
         inner.addWidget(self.network_info)
         inner.addWidget(label("Рабочие сервисы Microsoft и локальные адреса остаются напрямую.", "muted"))
         layout.addWidget(network)
+        updates = box(margins=0, horizontal=True)
+        self.update_status = label("VEIL " + __version__, "muted")
+        updates.addWidget(self.update_status, 1)
+        self.update_button = button("Проверить обновления", self._update_action)
+        updates.addWidget(self.update_button)
+        layout.addLayout(updates)
         layout.addWidget(label("Настройки сохраняются автоматически. Сетевые изменения — со следующего подключения.", "muted"))
         layout.addStretch()
 
     def _logs(self, layout):
-        self._heading(layout, "Журнал событий", "Всё, что происходит с вашим подключением.")
+        layout.addWidget(label("Журнал событий", "title"))
         tools = box(margins=0, horizontal=True)
-        self.log_filter = QComboBox()
-        self.log_filter.addItems(["Все события", "Информация", "Предупреждения", "Ошибки"])
-        self.log_filter.currentTextChanged.connect(self._render_logs)
-        tools.addWidget(self.log_filter)
+        self.log_filter = QButtonGroup(self)
+        for i, name in enumerate(("Все события", "Информация", "Предупреждения", "Ошибки")):
+            choice = button(name, self._render_logs)
+            choice.setCheckable(True)
+            self.log_filter.addButton(choice)
+            choice.setChecked(i == 0)
+            tools.addWidget(choice)
         tools.addStretch()
         tools.addWidget(button("Экспорт .log", self._export_logs, True))
         layout.addLayout(tools)
-        self.log_view = QPlainTextEdit()
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumBlockCount(1000)
-        self.log_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.log_view.setStyleSheet("font-family: Consolas; font-size: 12px; padding: 15px; background: #111821")
+        self.log_view = QTableWidget(0, 3)
+        self.log_view.setHorizontalHeaderLabels(["Время", "Уровень", "Событие"])
+        self.log_view.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.log_view.verticalHeader().hide()
+        self.log_view.verticalHeader().setDefaultSectionSize(42)
+        self.log_view.setColumnWidth(0, 115)
+        self.log_view.setColumnWidth(1, 202)
+        self.log_view.horizontalHeader().setStretchLastSection(True)
+        self.log_view.setShowGrid(False)
+        self.log_view.setWordWrap(False)
+        self.log_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.log_view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.log_view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         layout.addWidget(self.log_view, 1)
         self.log_count = label("0 событий  ·  Время локальное  ·  Последние 1000 записей", "muted")
         layout.addWidget(self.log_count)
@@ -679,7 +658,59 @@ class VeilWindow(QMainWindow):
         except OSError as exc:
             self._notify("Не удалось сохранить настройки: " + str(exc))
 
+    def _update_action(self):
+        if not self._release:
+            self._check_updates()
+            return
+        if self.busy or self.connected or self.manager.needs_cleanup:
+            self._notify("Перед установкой обновления отключите VEIL.")
+            return
+        self._installing = True
+        self.update_button.setEnabled(False)
+        self.connect_button.setEnabled(False)
+        self.update_status.setText("Загрузка и проверка сборки…")
+
+        def failed(message):
+            self._installing = False
+            self.update_button.setEnabled(True)
+            self.connect_button.setEnabled(True)
+            self.update_status.setText("Установка не выполнена")
+            self._notify(message)
+
+        def install(work):
+            try:
+                veil_ota.launch_install(work)
+            except Exception as exc:
+                failed(str(exc))
+                return
+            self._quit()
+
+        self._work(lambda: veil_ota.stage_release(self._release, self._ota_cancel), install, failed)
+
+    def _check_updates(self):
+        self.update_button.setEnabled(False)
+        self.update_status.setText("Проверка обновлений…")
+
+        def checked(release):
+            self._release = release
+            self.update_button.setEnabled(True)
+            if release:
+                self.update_status.setText("Доступна VEIL " + release.version)
+                self.update_button.setText("Установить и перезапустить")
+                self._notify("Доступна VEIL " + release.version + ". Откройте настройки для установки.")
+            else:
+                self.update_status.setText("VEIL " + __version__ + " · Обновлений нет")
+
+        def failed(message):
+            self.update_button.setEnabled(True)
+            self.update_status.setText("Не удалось проверить обновления")
+            self.update_status.setToolTip(message)
+
+        self._work(veil_ota.check_release, checked, failed)
+
     def _initial_checks(self):
+        if getattr(sys, "frozen", False):
+            self._check_updates()
         def check():
             try:
                 find_binary()
@@ -698,9 +729,9 @@ class VeilWindow(QMainWindow):
             ready, lines = result
             self.engine_status.setText("●  ЯДРО ГОТОВО" if ready else "○  НУЖЕН RUNTIME")
             for line in lines:
-                self._record("ERROR" if "[ERROR]" in line else "INFO", line)
+                self._record("ERROR" if "[ERROR]" in line else "WARNING" if "[WARNING]" in line else "INFO", line)
             log.info("VEIL ready; cached native Qt screens initialized")
-        self._work(check, done)
+        self._work(check, done, self._notify)
 
     def _profile_summary(self):
         if not self.settings.awg_config:
@@ -781,7 +812,16 @@ class VeilWindow(QMainWindow):
             self._notify("Правила сохранены. Переподключитесь, чтобы применить изменения.")
 
     def _update_routes(self):
-        names = [p.name for p in CATALOG if self.settings.is_enabled(p.id)]
+        selected = [p for p in CATALOG if self.settings.is_enabled(p.id)]
+        for i, icon in enumerate(self.home_icons):
+            icon.setVisible(i < len(selected))
+            if i < len(selected):
+                icon.setPixmap(service_icon(selected[i]).pixmap(26, 26))
+                icon.setToolTip(selected[i].name)
+        names = [p.name for p in selected[:3]]
+        if len(selected) > 3:
+            names.append(f"+{len(selected)-3}")
+        self.home_routes.setToolTip(", ".join(p.name for p in selected))
         self.home_routes.setText("   ·   ".join(names) if names else "Пока ничего не выбрано. Добавьте приложения или сервисы.")
 
     def _filter_routes(self, text):
@@ -836,7 +876,13 @@ class VeilWindow(QMainWindow):
         self.hero.set_state(self.connected, value, not self.settings.reduce_motion)
 
     def _connect(self):
+        if self._installing:
+            return
         if self.busy:
+            if not self.connected:
+                self.manager.cancel_event.set()
+                self.connect_button.setEnabled(False)
+                self.connect_button.setText("Отмена…")
             return
         if self.connected:
             self._disconnect()
@@ -848,11 +894,12 @@ class VeilWindow(QMainWindow):
             self._notify(str(exc))
             return
         self._set_busy(True)
-        self.connection_title.setText("Устанавливаем соединение…")
-        self.connect_button.setText("Подключение…")
+        self.connection_title.setText("Подключение…")
         self.top_status.setText("◌  Подключение")
         snapshot = deepcopy(self.settings)
         self.manager.cancel_event.clear()
+        self.connect_button.setEnabled(True)
+        self.connect_button.setText("Отменить")
         self._work(lambda: self.manager.start(snapshot), self._connected)
 
     def _connected(self, result):
@@ -864,14 +911,17 @@ class VeilWindow(QMainWindow):
         self.connect_button.setText("Отключить")
         self.top_status.setText("●  Туннель активен")
         self.top_status.setStyleSheet("color: #6ee7bd")
-        self.metric_values[2].setText("Активен")
-        self.metric_notes[2].setText("Подключение проверено")
         self.notice.hide()
-        self.chart.samples.clear()
-        self._last_probe = 0
+        self.chart.reset()
+        if result is not None:
+            self.chart.add_sample(result)
+            self.metric_values[0].setText(f"{result} мс")
+        self._last_probe = time.monotonic()
+        self._checking = False
+        self._direct_errors = self._tunnel_errors = 0
         self._tick()
-        if self._exit_requested:
-            self._disconnect(exiting=True)
+        if self._exit_requested or self.manager.cancel_event.is_set():
+            self._disconnect(exiting=self._exit_requested)
 
     def _disconnect(self, exiting=False):
         if self.busy:
@@ -888,22 +938,26 @@ class VeilWindow(QMainWindow):
         self._last_transfer = None
         self._set_busy(False)
         self.connection_title.setText("Готовы к подключению")
-        self.connect_button.setText("Подключить  →")
+        self.connect_button.setText("Подключить")
         self.top_status.setText("●  Не подключено")
         self.top_status.setStyleSheet("")
         self.session_label.setText("UDP  ·  Раздельная маршрутизация")
         for item in self.metric_values:
             item.setText("—")
+        self.metric_notes[0].setText("Через AWG")
         self.metric_notes[1].setText("Счётчики сетевого ядра")
-        self.metric_notes[2].setText("Ожидание подключения")
+        self.chart.reset()
         if self.exiting:
             self._quit()
 
     def _failure(self, error):
         self.exiting = False
-        self._set_busy(False)
         # A partial disconnect must remain retryable if service removal failed.
-        self.connected = bool(self.manager.running or getattr(self.manager, "_owned", False))
+        self.connected = self.manager.needs_cleanup
+        self.hero.set_state(self.connected, False, False)
+        self._set_busy(False)
+        self._session_id += 1
+        self.started = None
         self.connection_title.setText("Не удалось отключиться" if self.connected else "Не удалось подключиться")
         self.connect_button.setText("Отключить" if self.connected else "Повторить  →")
         self.top_status.setText("●  Требуется внимание")
@@ -912,7 +966,7 @@ class VeilWindow(QMainWindow):
             self._quit()
 
     def _tick(self):
-        if not self.connected or self.busy:
+        if not self.connected or self.busy or self.started is None:
             return
         elapsed = int(time.monotonic() - self.started) if self.started else 0
         self.session_label.setText(f"AmneziaWG 3.1  ·  UDP  ·  {elapsed//3600:02}:{elapsed//60%60:02}:{elapsed%60:02}")
@@ -920,41 +974,30 @@ class VeilWindow(QMainWindow):
             self._notify("Маршрутизатор завершился. Останавливаем туннель.")
             self._disconnect()
             return
+        session_id = self._session_id
+        if not self._checking and time.monotonic() - self._last_probe >= 10:
+            self._checking = True
+            self._last_probe = time.monotonic()
+            port = self.manager.active_settings.socks_port
+            def checked(result):
+                if session_id != self._session_id:
+                    return
+                self._checking = False
+                if self.connected and not self.busy:
+                    self._health_result(*result)
+            self._work(lambda: self.manager.check_paths(port), checked,
+                       lambda error: checked((True, None, None)))
+
         if not self.isVisible() or self.isMinimized() or self._telemetry_pending:
             return
         self._telemetry_pending = True
-        session_id = self._session_id
-        probe_port = self.manager.active_settings.socks_port
-        probe = time.monotonic() - self._last_probe >= 10
-        if probe:
-            self._last_probe = time.monotonic()
-        def read():
-            stats = self.manager.telemetry()
-            latency = None
-            if probe:
-                started = time.monotonic()
-                try:
-                    check_https_proxy(probe_port, "one.one.one.one", timeout=6)
-                    latency = round((time.monotonic()-started)*1000)
-                except (OSError, ValueError):
-                    pass
-            return stats, probe, latency
-        def done(result):
+        def done(stats):
             self._telemetry_pending = False
             if not self.connected or self.busy or session_id != self._session_id:
                 return
-            stats, probed, latency = result
             if not stats["alive"]:
-                self._notify("Служба AWG остановилась. Отключаем маршрутизацию.")
-                self._disconnect()
+                self._health_result(False, None, None)
                 return
-            if probed:
-                self.chart.samples.append(latency)
-                self.chart.update()
-                self.metric_values[0].setText(f"{latency} мс" if latency is not None else "—")
-                self.metric_notes[0].setText("HTTPS через AWG" if latency is not None else "Проверка не прошла")
-                self.metric_values[2].setText("Активен" if latency is not None else "Нет ответа")
-                self.metric_notes[2].setText("Туннель отвечает" if latency is not None else "Служба работает, сервер не отвечает")
             if stats["rx"] is not None:
                 now = time.monotonic()
                 if self._last_transfer:
@@ -965,28 +1008,63 @@ class VeilWindow(QMainWindow):
                 self.metric_notes[1].setText(f"Получено {stats['rx']/1024/1024:.1f} МБ")
         def failed(error):
             self._telemetry_pending = False
-            if self.connected:
-                self.metric_values[2].setText("Проверка")
-                self.metric_notes[2].setText("Нет данных от ядра")
-        self._work(read, done, failed)
+            if self.connected and session_id == self._session_id:
+                self.metric_notes[1].setText("Нет данных от ядра")
+        self._work(self.manager.telemetry, done, failed)
+
+    def _health_result(self, alive, direct, latency):
+        self._direct_errors = self._direct_errors + 1 if direct is None else 0
+        self._tunnel_errors = self._tunnel_errors + 1 if latency is None else 0
+        self.chart.add_sample(latency)
+        self.metric_values[0].setText(f"{latency} мс" if latency is not None else "—")
+        self.metric_notes[0].setText("HTTPS через AWG" if latency is not None else "Проверка не прошла")
+        if not alive or self._direct_errors >= 2 or self._tunnel_errors >= 3:
+            reason = ("Служба AWG остановлена" if not alive else
+                      "Нет прямого доступа" if self._direct_errors >= 2 else "Туннель не отвечает")
+            message = reason + ". Отключаем VEIL для восстановления обычного доступа."
+            log.warning(message)
+            self._notify(message)
+            if self.tray.isVisible() and (self.isMinimized() or not self.isVisible()):
+                self.tray.showMessage("VEIL", message)
+            self._disconnect()
 
     def _record(self, level, text):
         text = redact(text)
         self.records.append((level, text))
-        allowed = {"Информация": {"INFO", "DEBUG"}, "Предупреждения": {"WARNING"}, "Ошибки": {"ERROR", "CRITICAL"}}
-        if self.log_filter.currentText() == "Все события" or level in allowed.get(self.log_filter.currentText(), set()):
-            scrollbar = self.log_view.verticalScrollBar()
-            bottom = scrollbar.value() >= scrollbar.maximum()-4
-            position = scrollbar.value()
-            self.log_view.appendPlainText(text)
-            scrollbar.setValue(scrollbar.maximum() if bottom else position)
+        self._append_log_row(level, text)
         self.log_count.setText(f"{len(self.records)} событий  ·  Время локальное  ·  Последние 1000 записей")
 
+    def _append_log_row(self, level, text):
+        if level in ("ERROR", "CRITICAL"):
+            category, title, icon, color = "Ошибки", "Ошибка", "x-circle", "#ff7171"
+        elif level == "WARNING":
+            category, title, icon, color = "Предупреждения", "Предупреждение", "warning", "#ffca61"
+        else:
+            category, title, icon, color = "Информация", "Информация", "info", "#32baff"
+        if self.log_filter.checkedButton().text() not in ("Все события", category):
+            return
+        table = self.log_view
+        scrollbar = table.verticalScrollBar()
+        bottom = scrollbar.value() >= scrollbar.maximum() - 4
+        if table.rowCount() >= 1000:
+            table.removeRow(0)
+        row = table.rowCount()
+        table.insertRow(row)
+        match = re.match(r"(?:\d{4}-\d{2}-\d{2} )?(\d{2}:\d{2}:\d{2})(?:,\d+)? +\[?[A-Z]+\]? +", text)
+        table.setItem(row, 0, QTableWidgetItem(match[1] if match else "—"))
+        badge = QTableWidgetItem(qta.icon("ph." + icon, color=color), title)
+        badge.setForeground(QColor(color))
+        table.setItem(row, 1, badge)
+        message = QTableWidgetItem(text[match.end():] if match else text)
+        message.setToolTip(text)
+        table.setItem(row, 2, message)
+        if bottom:
+            table.scrollToBottom()
+
     def _render_logs(self, *_):
-        allowed = {"Информация": {"INFO", "DEBUG"}, "Предупреждения": {"WARNING"}, "Ошибки": {"ERROR", "CRITICAL"}}
-        selection = self.log_filter.currentText()
-        self.log_view.setPlainText("\n".join(text for level, text in self.records
-                                            if selection == "Все события" or level in allowed[selection]))
+        self.log_view.setRowCount(0)
+        for level, text in self.records:
+            self._append_log_row(level, text)
 
     def _export_logs(self):
         filename, _ = QFileDialog.getSaveFileName(self, "Экспорт журнала", "veil.log", "Журнал (*.log)")
@@ -1045,6 +1123,7 @@ class VeilWindow(QMainWindow):
         self._disconnect(exiting=True)
 
     def _quit(self):
+        self._ota_cancel.set()
         self._quitting = True
         if hasattr(self, "_list_cancel"):
             self._list_cancel.set()

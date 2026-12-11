@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.paths import CACHE_DIR
-from app.presets import Preset, _clean_domain, get_preset
+from app.presets import Preset, _clean_domain, clean_network, get_preset
 
 logger = logging.getLogger(__name__)
 
@@ -128,8 +128,8 @@ def parse_ip_list(text: str) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for line in text.splitlines():
-        cidr = line.strip().split("#")[0].strip()
-        if not cidr or "/" not in cidr:
+        cidr = clean_network(line)
+        if not cidr:
             continue
         if cidr not in seen:
             seen.add(cidr)
@@ -146,6 +146,8 @@ def update_preset_lists(preset: Preset) -> dict[str, int]:
         logger.info("Updating domains for %s", preset.id)
         text = _fetch_text(preset.remote_domains_url)
         domains = parse_domain_list(text, preset.remote_domains_format or "plain")
+        if not domains:
+            raise ValueError("Пустой или повреждённый список, сохранён предыдущий")
         path = CACHE_DIR / f"{preset.id}.domains.txt"
         temporary = path.with_suffix(".tmp")
         temporary.write_text("\n".join(domains) + ("\n" if domains else ""), encoding="utf-8")
@@ -156,6 +158,8 @@ def update_preset_lists(preset: Preset) -> dict[str, int]:
         logger.info("Updating IP CIDR for %s", preset.id)
         text = _fetch_text(preset.remote_ip_url)
         ips = parse_ip_list(text)
+        if not ips:
+            raise ValueError("Пустой или повреждённый список, сохранён предыдущий")
         path = CACHE_DIR / f"{preset.id}.ipcidr.txt"
         temporary = path.with_suffix(".tmp")
         temporary.write_text("\n".join(ips) + ("\n" if ips else ""), encoding="utf-8")

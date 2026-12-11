@@ -60,7 +60,7 @@ class NativeUiTests(unittest.TestCase):
         for _ in range(15):
             self.window._drain()
         self.assertEqual(len(self.window.bridge.pending), 0)
-        self.assertLessEqual(self.window.log_view.document().blockCount(), 1000)
+        self.assertLessEqual(self.window.log_view.rowCount(), 1000)
 
     def test_empty_profile_goes_to_import_without_starting_network(self):
         self.window._connect()
@@ -78,3 +78,55 @@ class NativeUiTests(unittest.TestCase):
         event = QCloseEvent()
         self.window.closeEvent(event)
         self.assertTrue(event.isAccepted())
+
+    def test_health_checks_continue_hidden_and_drop_failed_paths(self):
+        w = self.window
+        w.connected = True
+        w.started = time.monotonic()
+        w.hide()
+        w.manager.check_paths.return_value = (True, None, None)
+        with patch.object(w, "_work", side_effect=lambda work, done, failed: done(work())), \
+                patch.object(w, "_disconnect") as disconnect:
+            w._tick()
+            disconnect.assert_not_called()
+            w._last_probe = 0
+            w._tick()
+            disconnect.assert_called_once()
+        w.manager.telemetry.assert_not_called()
+
+    def test_chart_gaps_and_window(self):
+        w = self.window
+        for sample in [31, 32, None, 45, 50]:
+            w.chart.add_sample(sample)
+            self.app.processEvents()
+        self.assertEqual([s.count() for s in w.chart.plot.series()], [2, 2])
+        for i in range(35):
+            w.chart.add_sample(i)
+        self.assertEqual(len(w.chart.samples), 30)
+        w.chart.reset()
+        self.assertFalse(w.chart.plot.series())
+
+    def test_tunnel_tolerates_transient_loss(self):
+        with patch.object(self.window, "_disconnect") as stop:
+            for latency in [None, None, 42, None, None]:
+                self.window._health_result(True, 40, latency)
+            stop.assert_not_called()
+            self.window._health_result(True, 40, None)
+            stop.assert_called_once()
+
+    def test_wave_cycle_success_completion_and_reduced_motion(self):
+        hero = self.window.hero
+        hero.set_state(False, True, True)
+        self.assertTrue(hero.light.isVisible())
+        hero.epoch -= 5
+        hero._tick()
+        self.assertTrue(hero.timer.isActive())
+        hero.set_state(True, False, True)
+        self.assertTrue(hero.success)
+        hero.epoch -= 2
+        hero._tick()
+        self.assertFalse(hero.timer.isActive())
+        self.assertFalse(hero.light.isVisible())
+        hero.set_state(False, True, False)
+        self.assertFalse(hero.timer.isActive())
+        self.assertFalse(hero.light.isVisible())

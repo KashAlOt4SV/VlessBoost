@@ -15,6 +15,10 @@ def run(report_path):
 
     app = QApplication.instance() or QApplication([])
     app.setQuitOnLastWindowClosed(False)
+    if app.platformName() == "offscreen":
+        from PySide6.QtGui import QFontDatabase
+        for font in ("segoeui.ttf", "seguisb.ttf", "consola.ttf"):
+            QFontDatabase.addApplicationFont("C:/Windows/Fonts/" + font)
     window = OfflineWindow(settings=Settings())
     window.show()
     app.processEvents()

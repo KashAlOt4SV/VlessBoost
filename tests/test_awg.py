@@ -122,6 +122,9 @@ class LifecycleTests(unittest.TestCase):
                 result = subprocess.run([str(SINGBOX_EXE), "check", "-c", str(path)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn(KEY, path.read_text())
+                if len(kwargs["config"]["inbounds"]) == 1:
+                    self.assertEqual(kwargs["config"]["inbounds"][0]["type"], "mixed")
+                    return
                 self.assertIn("fdfe:dcba:9876::1/126", path.read_text())
                 self.assertEqual(kwargs["config"]["inbounds"][0]["route_exclude_address"], ["203.0.113.9/32"])
             manager.router.start.side_effect = validate
@@ -133,10 +136,12 @@ class LifecycleTests(unittest.TestCase):
                  patch("app.amneziawg.protect_bytes", return_value=b"encrypted"), \
                  patch("app.amneziawg.command", return_value=""), \
                  patch("app.amneziawg.service_state", side_effect=[0, 4, 0, 0]), \
-                 patch("app.amneziawg.check_https_proxy", side_effect=RuntimeError("offline probe")):
+                 patch("app.amneziawg.check_https_proxy", side_effect=["direct", "tunnel", RuntimeError("offline probe")]):
                 with self.assertRaisesRegex(RuntimeError, "offline probe"):
                     manager.start(Settings(awg_config=PROFILE))
-            manager.router.start.assert_called_once()
+            self.assertEqual(manager.router.start.call_count, 2)
+            self.assertEqual(len(manager.router.start.call_args_list[0].kwargs["config"]["inbounds"]), 1)
+            self.assertEqual(len(manager.router.start.call_args_list[1].kwargs["config"]["inbounds"]), 2)
 
     def test_address_readiness_failure_stops_before_router_start(self):
         manager = AmneziaWGManager()

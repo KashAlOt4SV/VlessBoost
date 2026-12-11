@@ -1,6 +1,7 @@
 """Package a built Windows folder; never include user profiles or local logs."""
 from pathlib import Path
 import hashlib
+import json
 import sys
 import zipfile
 
@@ -41,3 +42,16 @@ with zipfile.ZipFile(archive) as zip_file:
 digest = hashlib.file_digest(archive.open("rb"), "sha256").hexdigest()
 (assets / "SHA256SUMS.txt").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
 print(f"{archive.name}: {archive.stat().st_size} bytes; SHA256 {digest}")
+
+# Publish this manifest only after the release asset is available.
+manifest = json.loads((ROOT / "update/version.json").read_text(encoding="utf-8"))
+manifest["veil_windows"] = {
+    "version": __version__,
+    "url": f"https://github.com/KashAlOt4SV/VlessBoost/releases/download/v{__version__}/{archive.name}",
+    "manual_install": False,
+    "protocol": "AmneziaWG 3.1",
+    "sha256": digest,
+}
+from datetime import datetime, timezone
+manifest["updated"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+(assets / "version.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
