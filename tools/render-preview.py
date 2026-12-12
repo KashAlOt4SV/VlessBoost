@@ -16,7 +16,7 @@ app = QApplication([])
 for font in ("segoeui.ttf", "seguisb.ttf", "consola.ttf"):
     QFontDatabase.addApplicationFont("C:/Windows/Fonts/" + font)
 with patch.object(VeilWindow, "_initial_checks"):
-    window = VeilWindow(settings=Settings(), manager=MagicMock())
+    window = VeilWindow(settings=Settings(reduce_motion=True), manager=MagicMock())
 window.engine_status.setText("●  ЯДРО ГОТОВО")
 window.show()
 out = ROOT / "docs" / "previews"

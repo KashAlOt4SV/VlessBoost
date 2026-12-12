@@ -99,12 +99,13 @@ class NativeUiTests(unittest.TestCase):
         for sample in [31, 32, None, 45, 50]:
             w.chart.add_sample(sample)
             self.app.processEvents()
-        self.assertEqual([s.count() for s in w.chart.plot.series()], [2, 2])
-        for i in range(35):
+        self.assertEqual([w.chart.bars.at(i) for i in range(5)], [31, 32, 0, 45, 50])
+        for i in range(50):
             w.chart.add_sample(i)
-        self.assertEqual(len(w.chart.samples), 30)
+        self.assertEqual(len(w.chart.samples), 44)
         w.chart.reset()
-        self.assertFalse(w.chart.plot.series())
+        self.assertEqual(w.chart.currentIndex(), 0)
+        self.assertFalse(any(w.chart.bars.at(i) for i in range(44)))
 
     def test_tunnel_tolerates_transient_loss(self):
         with patch.object(self.window, "_disconnect") as stop:
@@ -114,7 +115,7 @@ class NativeUiTests(unittest.TestCase):
             self.window._health_result(True, 40, None)
             stop.assert_called_once()
 
-    def test_wave_cycle_success_completion_and_reduced_motion(self):
+    def test_mountain_cycle_success_completion_and_reduced_motion(self):
         hero = self.window.hero
         hero.set_state(False, True, True)
         self.assertTrue(hero.light.isVisible())
@@ -143,3 +144,29 @@ class NativeUiTests(unittest.TestCase):
         self.assertEqual(self.window.metric_values[0].text(), "—")
         self.assertEqual(self.window.metric_notes[0].text(), "Handshake AWG подтверждён")
         self.assertEqual(self.window.notice.text(), manager.health_warning)
+
+    def test_slide_and_dock_retarget_and_finish(self):
+        from PySide6.QtTest import QTest
+        w = self.window
+        w.dock.buttons[1].click()
+        QTest.qWait(80)
+        self.assertTrue(w.stack.previous is not None)
+        w.dock.buttons[3].click()
+        QTest.qWait(400)
+        self.assertEqual(w.stack.currentIndex(), 3)
+        self.assertEqual(w.stack.currentWidget().x(), 0)
+        self.assertIsNone(w.stack.previous)
+        self.assertEqual(w.dock.highlight.geometry(), w.dock.buttons[3].geometry())
+        self.assertEqual(sum(w.stack.widget(i).isVisible() for i in range(4)), 1)
+
+    def test_reduced_motion_and_small_window(self):
+        w = self.window
+        w.settings.reduce_motion = True
+        w.resize(820, 580)
+        for i in (2, 1, 0):
+            w._navigate(i)
+            self.app.processEvents()
+            self.assertIsNone(w.stack.previous)
+            self.assertEqual(w.dock.highlight.geometry(), w.dock.buttons[i].geometry())
+        self.assertLess(w.server_label.x(), 100)
+        self.assertLess(w.connect_button.geometry().bottom(), w.hero.height())

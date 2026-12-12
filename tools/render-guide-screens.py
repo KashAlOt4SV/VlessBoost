@@ -18,7 +18,7 @@ app = QApplication([])
 for name in ("segoeui.ttf", "seguisb.ttf", "consola.ttf"):
     QFontDatabase.addApplicationFont("C:/Windows/Fonts/" + name)
 with patch.object(VeilWindow, "_initial_checks"):
-    window = VeilWindow(settings=Settings(enabled={"discord": True, "youtube": True}), manager=MagicMock())
+    window = VeilWindow(settings=Settings(reduce_motion=True, enabled={"discord": True, "youtube": True}), manager=MagicMock())
 window.resize(1000, 760)
 window.show()
 out = ROOT / "docs/guide"

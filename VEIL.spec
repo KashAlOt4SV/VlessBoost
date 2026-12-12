@@ -7,7 +7,8 @@ ROOT = Path(SPECPATH)
 a = Analysis(
     [str(ROOT / "main.py")], pathex=[str(ROOT)],
     binaries=[], datas=collect_data_files("qtawesome") + [
-        (str(ROOT / "app/image/veil-wave.png"), "app/image"),
+        (str(ROOT / "app/image/Montserrat.ttf"), "app/image"),
+        (str(ROOT / "app/image/peaks.png"), "app/image"),
     ], hiddenimports=[],
     excludes=["tkinter", "customtkinter", "pystray", "PySide6.QtWebEngineCore",
               "PySide6.QtWebEngineWidgets", "PySide6.QtQml", "PySide6.QtQuick",

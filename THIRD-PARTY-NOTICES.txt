@@ -29,3 +29,4 @@ QtPy 2.4.3 https://github.com/spyder-ide/qtpy
 Phosphor Icons https://github.com/phosphor-icons
 Font Awesome 6 Brands https://fontawesome.com/license/free
 Domain data from https://github.com/v2fly/domain-list-community
+Montserrat, SIL Open Font License 1.1, https://github.com/google/fonts/tree/main/ofl/montserrat
